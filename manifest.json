@@ -1,27 +1,41 @@
 {
-    "manifest_version": 2,
+    "manifest_version": 3,
     "name": "cross-request",
     "description": "YApi 跨域请求",
-    "version": "3.1",
-    "browser_action": {
+    "version": "3.2",
+    "action": {
         "default_icon": "icon.png",
         "default_popup": "popup.html"
     },
-    "permissions": [ "webRequest", "webRequestBlocking" ],
-    "background": 
-    {
-      "scripts" : [
-          "background.js"
-          ]
-    },
-    "web_accessible_resources":[
-        "index.js"        
+    "permissions": [
+        "declarativeNetRequest"
     ],
-     "content_scripts": [{
-          "matches": ["http://*/*", "https://*/*"],
-        "js": [
-            "response.js"
-        ],
-        "all_frames": true
-    }]
+    "host_permissions": [
+        "<all_urls>"
+    ],
+    "background": {
+        "service_worker": "background.js"
+    },
+    "declarative_net_request": {
+        "rule_resources": [
+            {
+                "id": "cors",
+                "enabled": true,
+                "path": "rules.json"
+            }
+        ]
+    },
+    "web_accessible_resources": [
+        {
+            "resources": ["index.js"],
+            "matches": ["<all_urls>"]
+        }
+    ],
+    "content_scripts": [
+        {
+            "matches": ["<all_urls>"],
+            "js": ["response.js"],
+            "all_frames": true
+        }
+    ]
 }
