@@ -191,111 +191,93 @@ function handleHeader(headers) {
 	return newHeaders;
 }
 
-chrome.runtime.onMessage.addListener(function (request, _, cb) {
-	var data;
-
+chrome.runtime.onMessage.addListener(function (request, _, sendResponse) {
 	if (request.action === 'get') {
-		data = localStorage.getItem(request.name);
-		if (typeof cb === 'function') {
-			cb(data)
-		}
+		chrome.storage.local.get(request.name, function (items) {
+			sendResponse(items[request.name] || null);
+		});
+		return true;
 	} else if (request.action === 'set') {
-		localStorage.setItem(request.name, request.value);
-		var newdata = data = localStorage.getItem(request.name);
+		var items = {};
+		items[request.name] = request.value;
+		chrome.storage.local.set(items, function () {
+			sendResponse(request.value);
+		});
+		return true;
 	}
-})
+});
 
 function sendAjax(req, successFn, errorFn) {
-	var formDatas;
-	var xhr = new XMLHttpRequest();
+	var timeout = req.timeout || 1000000;
+	var controller = new AbortController();
+	var timer = setTimeout(function () { controller.abort(); }, timeout);
 
 	req.headers = req.headers || {};
 	req.headers['Content-Type'] = req.headers['Content-Type'] || req.headers['Content-type'] || req.headers['content-type'];// 兼容多种写法
-
-	xhr.timeout = req.timeout || 1000000;
-
 	req.method = req.method || 'GET';
-	req.async = req.async === false ? false : true;
-	req.headers = req.headers || {};
 
 	if (req.method.toLowerCase() !== 'get' && req.method.toLowerCase() !== 'head' && req.method.toLowerCase() !== 'options') {
 		if (!req.headers['Content-Type'] || req.headers['Content-Type'].startsWith('application/x-www-form-urlencoded')) {
-			req.headers['Content-Type'] = req.headers['Content-Type'] || 'application/x-www-form-urlencoded';
+			req.headers['Content-Type'] = 'application/x-www-form-urlencoded';
 			req.data = formUrlencode(req.data);
 		} else if (typeof req.data === 'object' && req.data) {
 			req.data = JSON.stringify(req.data);
 		}
-	}else{
-    delete req.headers['Content-Type'];
-  }
+	} else {
+		delete req.headers['Content-Type'];
+	}
 	if (req.query && typeof req.query === 'object') {
 		var getUrl = formUrlencode(req.query);
-		req.url = req.url + '?' + getUrl;
+		req.url = req.url + (req.url.indexOf('?') >= 0 ? '&' : '?') + getUrl;
 		req.query = '';
 	}
-	xhr.open(req.method, req.url, req.async);
-	var response = {};
-	if (req.headers) {
-		var unsafeHeaderArr = [];
-		for (var name in req.headers) {
-			if (unsafeHeader.indexOf(name) > -1) {
-				unsafeHeaderArr.push({
-					name: name,
-					value: req.headers[name]
-				})
+
+	// MV3 Service Worker 的 fetch 不允许设置 Origin/Referer/Cookie/User-Agent 等受限头，忽略即可
+	var cleanHeaders = {};
+	Object.keys(req.headers).forEach(function (name) {
+		var val = req.headers[name];
+		if (val !== undefined && val !== null && unsafeHeader.indexOf(name) === -1) {
+			cleanHeaders[name] = String(val);
+		}
+	});
+	cleanHeaders['cross-request-open-sign'] = '1';
+
+	var init = {
+		method: req.method,
+		headers: cleanHeaders,
+		signal: controller.signal
+	};
+	if (req.method.toLowerCase() !== 'get' && req.method.toLowerCase() !== 'head') {
+		init.body = req.data;
+	}
+
+	fetch(req.url, init).then(function (xhr) {
+		var headers = {};
+		xhr.headers.forEach(function (value, key) {
+			headers[key] = value;
+		});
+		return xhr.text().then(function (body) {
+			clearTimeout(timer);
+			var response = {
+				headers: headers,
+				status: xhr.status,
+				statusText: xhr.statusText,
+				body: body
+			};
+			if (xhr.status == 200) {
+				successFn(response);
 			} else {
-				xhr.setRequestHeader(name, req.headers[name]);
+				errorFn(response);
 			}
-		}
-		if (unsafeHeaderArr.length > 0) {
-			xhr.setRequestHeader('cross-request-unsafe-headers-list', encode(unsafeHeaderArr));
-		}
-	}
-
-	xhr.setRequestHeader('cross-request-open-sign', '1')
-
-	xhr.onload = function (e) {
-		var headers = xhr.getAllResponseHeaders();
-		headers = handleHeader(headers);
-		var newHeaders;
-		if(headers['cross-response-unsafe-headers-list']){
-			newHeaders = decode(headers['cross-response-unsafe-headers-list'])
-			delete headers['cross-response-unsafe-headers-list'];
-			if(newHeaders && typeof newHeaders === 'object' && Object.keys(newHeaders).length > 0){
-					headers = newHeaders;
-			}
-		}
-		response = {
-			headers: headers,
-			status: xhr.status,
-			statusText: xhr.statusText,
-			body: xhr.responseText
-		}
-		if (xhr.status == 200) {
-			successFn(response);
-		} else {
-			errorFn(response);
-		}
-	};
-	xhr.ontimeout = function (e) {
+		});
+	}).catch(function (err) {
+		clearTimeout(timer);
 		errorFn({
-			body: 'Error:Request timeout that the time is ' + xhr.timeout
-		})
-	};
-	xhr.onerror = function (e) {
-		errorFn({
-			body: xhr.statusText
-		})
-	};
-	xhr.upload.onprogress = function (e) { };
-
-	try {
-		xhr.send(req.data);
-	} catch (error) {
-		errorFn({
-			body: error.message
-		})
-	}
+			body: err && err.name === 'AbortError'
+				? 'Error:Request timeout that the time is ' + timeout
+				: String((err && err.message) || err)
+		});
+	});
 }
 
 chrome.runtime.onConnect.addListener(function (connect) {
@@ -373,15 +355,6 @@ function requestListener (details) {
 	return { requestHeaders: details.requestHeaders };
 }
 
-chrome.webRequest.onHeadersReceived.removeListener(responseListener);
-chrome.webRequest.onBeforeSendHeaders.removeListener(requestListener);
-
-chrome.webRequest.onHeadersReceived.addListener(responseListener, {
-		urls: ["<all_urls>"]
-	}, ['blocking', 'responseHeaders', 'extraHeaders']);
-
-chrome.webRequest.onBeforeSendHeaders.addListener(requestListener, {
-		urls: ["<all_urls>"]
-	}, ['blocking', 'requestHeaders', 'extraHeaders']);
+// MV3 已移除 webRequestBlocking，跨域响应头由 rules.json 的 declarativeNetRequest 规则处理
 
 
